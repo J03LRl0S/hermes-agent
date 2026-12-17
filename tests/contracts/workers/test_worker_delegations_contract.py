@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pytest
 
+from persistence.authority import coordination as coordination_spec
 from persistence.authority.coordination import DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ROUTE_KEYS, DelegationState, DeliveryState
 from persistence.conversation.sessions import NewSession
 from persistence.workers.delegations import WorkerDelegationChild, WorkerDelegationClaim, WorkerDelegationCompletion, WorkerDelegationDispatch, WorkerDelegationView
@@ -349,6 +350,25 @@ def test_drop_ends_delivery(backend, scope_a):
     assert worker.deliver("drop", "t") is True
     assert worker.pending_event() is None
     assert (worker.read().delivery_state, worker.row().delivery_state) == ("dropped", DeliveryState.DROPPED)
+
+
+def test_dispatch_reserves_a_report_slot_on_the_shared_ledger(backend, scope_a, monkeypatch):
+    # The cap is read at call time from the spec module, so shrinking it there reaches both backends.
+    monkeypatch.setattr(coordination_spec, "DELEGATION_MAX_DURABLE_PENDING", 1)
+    worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
+    worker.dispatch(sequence=1)
+    # CONTRACT: past the cap a dispatch is refused before its insert and spends no sequence.
+    with refused("delegation_capacity"):
+        worker.dispatch(dispatch_record("deleg-2"), sequence=2)
+    assert worker.row("deleg-2") is None
+    worker.complete(sequence=2)
+    assert worker.deliver("claim", "t", sequence=3) is True
+    # CONTRACT: a claim frees no slot; the acknowledged delivery does.
+    with refused("delegation_capacity"):
+        worker.dispatch(dispatch_record("deleg-2"), sequence=4)
+    assert worker.deliver("ack", "t", sequence=4) is True
+    assert worker.dispatch(dispatch_record("deleg-2"), sequence=5) is None
+    assert worker.row("deleg-2").state == DelegationState.RUNNING
 
 
 # ── crash window and isolation ────────────────────────────────────────────────

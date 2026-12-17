@@ -87,9 +87,10 @@ DELEGATION_REPLAY_MAX_AGE_SECONDS = 48 * 3600.0
 DELEGATION_ORPHAN_STALE_SECONDS = 60.0
 #: Delivered rows older than this are pruned.
 DELEGATION_RETENTION_SECONDS = 7 * 24 * 60 * 60
-#: Terminal rows kept by the prune, delivered ones deleted first.
+#: Settled rows (delivered or dropped) kept by the prune, delivered ones deleted first.
 DELEGATION_MAX_RETAINED_TERMINAL = 50
-#: Terminal rows with a pending delivery kept by the prune.
+#: Outstanding report promises (``pending`` rows: running reservations and finished, undelivered completions) at
+#: which a new dispatch is refused ``delegation_capacity``; the prune never deletes one.
 DELEGATION_MAX_DURABLE_PENDING = 1000
 #: How far back ``list_finished_delegations`` reads.
 DELEGATION_FAILURE_WINDOW_SECONDS = 24 * 3600.0
@@ -553,11 +554,11 @@ class CoordinationRepository(SubagentLedger, Protocol):
     # ── delegation ledger (agent/subagents/background.py) ──
 
     def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str, origin_ui_session_id: str, parent_session_id: Optional[SessionId], dispatched_at: float, owner: OwnerStamp, task: JsonValue, origin_session_id: str = '') -> None:
-        """Insert or replace the row: state ``running``, delivery ``pending`` with 0 attempts, ``updated_at`` now, the owner stamp and the task payload."""
+        """Insert or replace the row: state ``running``, delivery ``pending`` with 0 attempts, ``updated_at`` now, the owner stamp and the task payload. In the same write the row reserves its report slot: while the ``pending`` rows other than this id (running reservations and finished, undelivered completions, claimed or not) number :data:`DELEGATION_MAX_DURABLE_PENDING` or more, the dispatch is refused ``delegation_capacity`` and writes nothing, so of two dispatches racing for the last slot exactly one lands. Only delivery or drop frees a slot; a claim does not. A reopened or give-up completion is an existing promise and never refused."""
         ...
 
     def prune_delegation_ledger(self) -> None:
-        """Delete delivered rows not updated for :data:`DELEGATION_RETENTION_SECONDS`, then cap terminal rows at :data:`DELEGATION_MAX_RETAINED_TERMINAL` (delivered, then oldest first) and terminal pending rows at :data:`DELEGATION_MAX_DURABLE_PENDING` (oldest first), in one write. A unit still owed a resume (the ``unit_id`` of a ``resumable`` or ``expired`` subagent record owed its report) is neither deleted by the retention nor counted or deleted by the terminal cap, because its child's give-up is routed through it; the pending cap counts and deletes it like any row."""
+        """Delete delivered rows not updated for :data:`DELEGATION_RETENTION_SECONDS`, then cap settled rows (not running, delivery ``delivered`` or ``dropped``) at :data:`DELEGATION_MAX_RETAINED_TERMINAL` (delivered, then oldest first), in one write. A ``pending`` row is an outstanding report promise, bounded at dispatch, and is never counted or deleted. A unit still owed a resume (the ``unit_id`` of a ``resumable`` or ``expired`` subagent record owed its report) is neither deleted by the retention nor counted or deleted by the cap, because its child's give-up is routed through it."""
         ...
 
     def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending") -> Optional[DeliveryState]:
