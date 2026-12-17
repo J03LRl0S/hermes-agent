@@ -886,7 +886,13 @@ async def resume_managed(authority, ref, row, record):
             raise ManagedWorkerHandedOff()
         authority.adopt_agent(ref.session_id, row['generation'], worker)
         worker.writer.start()
-        return await _pump(authority, ref, row, worker, worker.process, scope)
+        automation = row['payload'].get('local_automation_v1')
+        from gateway.response_filters import INTERNAL_NOTIFICATION_DISPLAY_KIND, MACHINERY_DISPLAY_KINDS
+        kind = (automation.get('display_kind') if automation else None)
+        automation_kind = kind if kind in MACHINERY_DISPLAY_KINDS else INTERNAL_NOTIFICATION_DISPLAY_KIND
+        turn_v1 = {'automation_kind': automation_kind} if automation else {}
+        resumed_bootstrap = {'policy': {'request_json': json.dumps({'turn_v1': turn_v1})}}
+        return await _pump(authority, ref, row, worker, worker.process, scope, bootstrap=resumed_bootstrap)
     except ManagedWorkerHandedOff:
         raise
     except (Exception, asyncio.CancelledError) as exc:  # health: allow BLE001 -- every loss settles unknown (or hands off)
@@ -941,9 +947,12 @@ async def _pump(authority, ref, row, worker, process, scope, *, bootstrap=None):
                 await asyncio.to_thread(process.wait, 10)
             accepted = _with_stop_cause(accepted, worker)
             await _finalize_managed_refusal(authority, scope['session_id'], accepted)
-            from gateway.reply_delivery import settle_managed_reply
-            response = await asyncio.to_thread(settle_managed_reply, authority.persistence, accepted, bootstrap or {},
-                                               session_id=authority.physical_target(ref))
+            if bootstrap is not None:
+                from gateway.reply_delivery import settle_managed_reply
+                response = await asyncio.to_thread(settle_managed_reply, authority.persistence, accepted, bootstrap,
+                                                   session_id=authority.physical_target(ref))
+            else:
+                response = accepted['final_response']
             # Like in-process execution, settlement belongs to the drain's stream lock.
             authority.pending_results[row['admission_id']] = {
                 'result': {**accepted, 'local_viewer': True}, 'usage': usage,
