@@ -142,6 +142,8 @@ def _check_answer(found, *, kind, generation, epoch, now, choice):
     if found['state'] == EXPIRED or (found['state'] == OPEN and _late(found, now)):
         return EXPIRED
     if found['state'] != OPEN:
+        if found['state'] == SETTLED and found.get('owner_epoch') not in (None, epoch):
+            raise AuthorityRefusal('stale_generation', field='prompt_id')
         return None
     if kind == 'approval' and choice not in found.get('choices', ()):
         raise AuthorityRefusal('invalid_params', field='choice')

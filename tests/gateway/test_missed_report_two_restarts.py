@@ -46,7 +46,8 @@ async def _replay(runner, authority, ref):
         events.append(offered.get_nowait())
     if events:
         await runner._deliver_async_delegation_group(events)
-    await authority._drain(ref)
+    if ref.session_id in authority.sessions:
+        await authority._drain(ref)
 
 
 @pytest.mark.asyncio

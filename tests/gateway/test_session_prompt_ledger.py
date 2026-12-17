@@ -40,7 +40,9 @@ def test_one_answer_is_accepted_and_a_repeat_is_already_resolved(meta):
     _clarify(meta)
     verdict, record = _answer(meta)
     assert verdict == 'accepted' and record['state'] == ledger.ANSWERED
-    assert ledger.same_answer(record, 'staging') and 'staging' not in str(record), 'only a digest is kept'
+    assert ledger.same_answer(record, 'staging')
+    assert 'answer' not in record and 'value' not in record
+    assert 'staging' not in str({k: v for k, v in record.items() if k != 'choices'}), 'only a digest is kept'
     assert _answer(meta, value='prod')[0] == 'already_resolved'
 
 

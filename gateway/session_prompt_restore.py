@@ -76,11 +76,7 @@ def open_approval(authority, session_id, generation, route, data, *, timeout_s=N
                            generation=generation, epoch=authority.epoch, choices=shown.get('choices'),
                            created_at=created_at, deadline_at=deadline_at, route=route,
                            operation=ledger.operation_digest(data.get('command', ''), data.get('description', '')))
-        # The wait can end on a native tap before this observer is attached: settle at once then, or
-        # the record would claim a wait that never ended.
-        if not observe_gateway_settle(route, prompt_id, lambda _reason: settle_prompt(authority, session_id, prompt_id)):
-            if prompt_id not in live.controls.remote_responders:
-                ledger.settle(state_meta, session_id, prompt_id)
+        observe_gateway_settle(route, prompt_id, lambda _reason: settle_prompt(authority, session_id, prompt_id))
     _write(write)
 
 
