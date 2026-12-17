@@ -153,6 +153,30 @@ holds the agent's `gateway.lock` flock, because a stray bump leaves the running 
 permanently behind the fence: every write on that store then fails with `stale_epoch` until
 it restarts, and `/reset` does not recover it (#142330).
 
+The takeover is also where a build adopts the store's saved state, so the same write first
+takes a saved-state compatibility verdict (`persistence/sqlite/authority/state_compat.py`, rules
+in `session_rules/state_compat.py`). It counts the in-flight work this build reads (live
+workers and their receipts, queued or `unknown` admissions, owed delegation reports,
+resumable subagents, terminal-worker, deferred-pick, queued-replacement and viewer-close
+records) and reads every `state_compat.feature.v1.<name>` marker in `state_meta`. A marker
+naming a feature this build does not know (saved state a newer build wrote) or an unreadable
+inventory refuses the takeover with `IncompatibleSavedState` (`incompatible_saved_state`):
+the takeover's write rolls back with the epoch and the store as they were, and the boot
+fails naming the blocking features before any recovery or dispatch. (The schema setup every
+writable open runs comes before the takeover and is not gated by the verdict.) A store this
+build can read is taken over as before and
+stamped with this build in `state_compat.writer.v1`. A build that adds saved state an older
+build cannot interpret stores its feature's marker while that state exists and deletes it once
+the state drains.
+
+Tools that move a store between builds take the two-step form: `preflight_state_compatibility`
+gives a read-only verdict bound to `(source_version, target_version, profile_id,
+state_revision)`, with status `compatible`, `incompatible_downgrade`, `incompatible_upgrade` or
+`unverified` and the blocking features. `verify_state_compatibility_for_activation` re-takes it
+inside the activating write and refuses a missing verdict, a verdict whose binding moved (any
+saved-state change since the pre-flight moves `state_revision`), and any status but
+`compatible`.
+
 `hermes sessions recover` copies the row-bearing tables above into the
 recovered database (FTS indexes and `schema_version` are regenerated), including
 the lazily-created `delivery_obligations` ledger when the source has one — its

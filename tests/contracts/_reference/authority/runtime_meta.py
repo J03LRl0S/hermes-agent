@@ -27,6 +27,9 @@ from persistence.authority.runtime import (
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import SessionId
+from session_rules.state_compat import (
+    STATE_FEATURES, StateInventory, StateRelease, assess_state_compatibility, declared_features, require_compatible,
+)
 
 from .._authority import session_runtime
 from ..conversation.sessions import _now
@@ -36,6 +39,15 @@ from . import mutation_guards as guards
 from .mutation_commands import DEFERRED_PICK_PREFIX, VIEWER_CLOSE_PREFIX
 
 _RECEIPT_PREFIX = "gateway.mutation.v1."
+# The reference stores no ledger probes of its own: what it cannot read is a marker for a feature it does not know.
+_RELEASE = StateRelease("reference", 0, STATE_FEATURES)
+
+
+def refuse_unknown_markers(meta: Mapping[Any, Any]) -> None:
+    """``begin_epoch``'s saved-state check: SQLite's verdict over a store that holds only ``meta``."""
+    inventory = StateInventory(profile_id="", schema_version=None, active=(), declared=declared_features(meta))
+    fresh = assess_state_compatibility(inventory, source=_RELEASE, target=_RELEASE)
+    require_compatible(fresh, fresh)
 
 
 def _derive(chain: GenerationChain, generation: int) -> str:
@@ -71,6 +83,7 @@ class RuntimeMetaMixin:
 
     def begin_epoch(self, *, instance_id: str) -> int:
         rows.text(instance_id)
+        refuse_unknown_markers(self._state().snapshot["meta"])
         return int(self._state().begin_epoch(instance_id))
 
     def current_epoch(self) -> int | None:
