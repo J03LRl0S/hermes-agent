@@ -214,12 +214,16 @@ def append_notes_to_multimodal_content(content: Any, notes: Optional[str]) -> bo
 _UNTITLED_PLATFORMS = frozenset({"cron"})
 
 
+def _turn_session_id(agent: Any) -> str | None:
+    return getattr(agent, "session_id", None)
+
+
 def _maybe_title_session_at_turn_start(
     agent: Any, messages: list[Any], title_user_message: Optional[str] = None,
 ) -> None:
     """Kick off auto-titling for the session's first user message; never fatal."""
     session_db = getattr(agent, "_session_db", None)
-    session_id = getattr(agent, "session_id", None)
+    session_id = _turn_session_id(agent)
     if not session_db or not session_id:
         return
     platform = str(getattr(agent, "platform", "") or "").lower()
@@ -777,7 +781,7 @@ def _stage_turn_user_message(
     # flush writes the dict's uid, so mint it now (a staged dict keeps the uid it already carries).
     agent._issued_turn_user_uid = None
     if message_uid_or_none(user_msg) is None:
-        agent._issued_turn_user_uid = (getattr(agent, "session_id", None), stamp_message_uid(user_msg))
+        agent._issued_turn_user_uid = (_turn_session_id(agent), stamp_message_uid(user_msg))
     # CLI input is stamped when staged; gateway input may carry the platform event
     # time. Preserve either value and cover any legacy unstamped handoff.
     stamp_message_timestamp(user_msg, timestamp=persist_user_timestamp)
