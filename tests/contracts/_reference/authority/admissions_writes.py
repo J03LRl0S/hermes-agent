@@ -53,6 +53,8 @@ class AdmissionWritesMixin:
             siblings = queued[:len(batch)]
             if tuple(row["admission_id"] for row in siblings) != batch:
                 return False
+            if rows.held_requests(authority, session_id) & {row["request_id"] for row in (first, *siblings)}:
+                raise AuthorityRefusal("queue_held")
             entry = session_runtime(authority, rows._bound_id(session_id))
             queued_epochs = [row["owner_epoch"] for row in (first, *siblings)]
             entry["generation"] += 1
@@ -136,6 +138,22 @@ class AdmissionWritesMixin:
             if row["status"] == "queued":
                 row.update(status="terminal", outcome="cancelled")
             return rows.record(row)
+
+    def hold_queue(self, *, epoch: int, session_id: str, request_ids: Iterable[str]) -> frozenset[str]:
+        request_ids = frozenset(request_ids)
+        for value in request_ids:
+            rows.text(value)
+        state = self._state()
+        with state.transaction() as staged:
+            state.require_epoch(staged.authority, epoch)
+            rows.require_session(staged.scope, session_id)
+            return rows.add_held(staged.authority, session_id, request_ids)
+
+    def release_queue_hold(self, *, epoch: int, session_id: str) -> bool:
+        state = self._state()
+        with state.transaction() as staged:
+            state.require_epoch(staged.authority, epoch)
+            return rows.release_hold(staged.authority, session_id)
 
     def steer(self, *, epoch: int, admission_id: str, generation: int) -> tuple[AdmissionRecord, bool]:
         state = self._state()
