@@ -51,7 +51,7 @@ def _tool_storage_warning(agent):
     from agent.i18n import t
 
     # A sibling or an earlier round may already have acted. Don't recommend a blind retry.
-    busy = getattr(agent, "_last_persistence_error_cause", None) == "locked"
+    busy = agent._last_persistence_error_cause == "locked"
     return t("explainer.no_reply_prefix") + t(
         "explainer.persistence.tool_round_busy" if busy else "explainer.persistence.tool_round"
     )
