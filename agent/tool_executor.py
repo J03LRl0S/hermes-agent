@@ -46,6 +46,7 @@ from agent.inline_tool_executors import (
 )
 from agent.message_metadata import stamp_data_use
 from agent.session_persistence import sync_rewritten_tool_rows
+from agent.tool_dispatch_evidence import refuse_unrecorded_dispatch
 from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _is_destructive_command, _append_subdir_hint_to_multimodal,
     _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message,
@@ -752,6 +753,9 @@ def _dispatch_authorized_once(
     from tools.context import bound_tool_progress
     from tools.connectors.data_use import collect_data_use
     from tools.mcp.elicitation import bound_form_asker
+    if (unrecorded := refuse_unrecorded_dispatch(agent, ref)) is not None:  # a managed worker's durable dispatch record
+        state.blocked = True
+        return unrecorded
     with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_data_use() as data_use, \
             bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent):
         try:
