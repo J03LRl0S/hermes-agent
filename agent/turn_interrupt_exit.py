@@ -49,7 +49,7 @@ def abort_turn_on_interrupt(
     _settlement = settle_turn_end_steer(agent)
     if _settlement.leftover:
         result["pending_steer"] = _settlement.leftover
-    if _settlement.user_stop:
+    if getattr(_settlement, "user_stop", False):
         result["user_stop"] = True  # the person's Stop, readable after the flags were cleared
     return result
 
