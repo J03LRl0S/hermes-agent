@@ -206,6 +206,9 @@ def normalize_model_response(
     """Normalize ``response`` into ``assistant_message`` (str content, never dict/list) and run
     the post-response hooks and continuation guards, in the original order."""
     assistant_message = normalize_response_for_agent(agent, response)
+    # The route answered: an outage it was parked on is over (agent/provider_outage_budget.py).
+    from agent.provider_outage_budget import note_model_response
+    note_model_response(agent)
     # A request-local recovery hint has now been consumed. Clear it before any
     # response guard can continue; another empty response may queue a fresh hint.
     agent._empty_response_retry_hint = None

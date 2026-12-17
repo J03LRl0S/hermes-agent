@@ -1,11 +1,13 @@
 """Bounded post-exhaustion auto-recovery ladder (#85426, #107307): fallback first, transient
 outages only, visible on every surface, interrupt cancels."""
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from agent.error_classifier import classify_api_error
+from agent.provider_outage_budget import route_for
 from agent.turn_api_error import settle_unrecovered_error
 from agent.turn_recovery_autorecover import ladder_wait_seconds
 from agent.turn_retry_state import TurnRetryState
@@ -157,3 +159,85 @@ def test_interrupt_during_ladder_wait_returns_interrupted_result():
     verdict, retry = _settle(agent, _Err(503, "down"))
     assert verdict.action == "return" and verdict.result["interrupted"] is True
     assert retry.auto_recovery_cycles_used == 1
+
+
+# ── HACORE-892: the ladder spends the chat's durable outage budget ─────────────────────────────
+
+
+class _StoredAgent(_Agent):
+    """A Telegram chat's agent bound to a real store: the chat and route the outage budget keys on."""
+    session_id, base_url, model = "tg-1", "http://x", "m"
+
+    def __init__(self, persistence):
+        super().__init__(platform="telegram")
+        self.persistence = persistence
+
+
+@pytest.fixture
+def boot(tmp_path):
+    """A fresh store handle per call on one home: each call is a gateway restart."""
+    from persistence_assembly import open_persistence, profile_scope
+    handles = []
+
+    def _boot():
+        while handles:
+            handles.pop().close()
+        handles.append(open_persistence(profile_scope(home=tmp_path), eager=True))
+        return _StoredAgent(handles[0])
+
+    yield _boot
+    while handles:
+        handles.pop().close()
+
+
+def _record(agent):
+    route = route_for(agent)
+    assert route is not None
+    return json.loads(agent.persistence.state_meta.get(route.key))
+
+
+def test_restarted_ladder_continues_the_outage_instead_of_refilling_it(boot):
+    first = boot()
+    verdict, _ = _settle(first, _Err(503, "down"))
+    assert verdict.action == "continue" and "(cycle 1/5)" in first.statuses[0]
+    began = _record(first)["first_outage_at"]
+    second = boot()  # restart: a new process, a new agent and a new per-call retry state
+    verdict, retry = _settle(second, _Err(503, "down"))
+    assert verdict.action == "continue" and "(cycle 2/5)" in second.statuses[0] and retry.auto_recovery_cycles_used == 2
+    assert _record(second)["first_outage_at"] == began and _record(second)["remaining_attempts"] == 3
+
+
+def test_ladder_at_the_deadline_surfaces_expiry_and_does_not_wait(boot, monkeypatch):
+    from agent import provider_outage_budget as budget
+    _settle(boot(), _Err(503, "down"))
+    agent = boot()
+    deadline = _record(agent)["deadline_at"]
+    monkeypatch.setattr(budget, "_now", lambda: deadline)
+    agent.sleep_outcome = AssertionError  # never reached: no wait at or after the deadline
+    verdict, retry = _settle(agent, _Err(503, "down"))
+    assert verdict.action == "return" and verdict.result == {"failed": True}
+    assert agent.waits == [] and "outage budget ran out" in agent.statuses[-1]
+    assert _record(agent)["closed_reason"] == "expired" and retry.auto_recovery_cycles_used == 0
+
+
+@pytest.mark.parametrize("outcome,closed", [({"interrupted": True, "user_stop": True}, "stopped"),
+                                            ({"interrupted": True}, None)])
+def test_only_the_persons_stop_closes_the_outage(boot, outcome, closed):
+    """A hard Stop closes it for good; a shutdown's interrupt leaves it open for the next boot's step."""
+    agent = boot()
+    agent.sleep_outcome = outcome
+    verdict, _ = _settle(agent, _Err(503, "down"))
+    assert verdict.action == "return" and verdict.result is outcome
+    assert _record(agent)["closed_reason"] == closed
+
+
+def test_abort_reports_the_persons_stop_in_the_interrupted_result():
+    from agent.interrupt_control import TurnEndSettlement
+    from agent.turn_interrupt_exit import abort_turn_on_interrupt
+    for user_stop in (True, False):
+        stand_in = SimpleNamespace(
+            log_prefix="", _vprint=lambda *a, **k: None, _persist_session=lambda *a: None,
+            _drop_trailing_empty_response_scaffolding=lambda m: None,
+            _settle_turn_end_steer=lambda stop=user_stop: TurnEndSettlement(None, stop))
+        result = abort_turn_on_interrupt(stand_in, [], None, 1, abort_message="x", interrupt_text="y")
+        assert result.get("user_stop") is (True if user_stop else None)

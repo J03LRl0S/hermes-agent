@@ -8,7 +8,9 @@ re-enters the ordinary retry loop. Cycles: ``agent.auto_recovery_cycles`` (defau
 jittered 15/30/60/60/60 s schedule; a provider ``Retry-After`` wins up to 120 s. Non-retryable
 classes (auth, format, content policy, billing, entitlement) never enter, and an interrupt
 cancels the wait cleanly. Overload-class errors use this same schedule — there is no separate
-overload backoff path.
+overload backoff path. With a store, the cycles are charged to the chat's durable outage budget
+(``agent/provider_outage_budget.py``): one hour from the first cycle and the configured attempts,
+neither reset nor refilled by a gateway restart.
 """
 
 from __future__ import annotations
@@ -75,20 +77,30 @@ def auto_recover_after_exhaustion(
     when the wait completed (caller zeroes ``retry_count`` and re-enters the retry loop),
     ``{"action": "break"}`` when a steering correction arrived mid-wait, ``{"action": "return",
     "result": …}`` when the user interrupted, and ``None`` when the ladder does not apply or is spent."""
+    from agent import provider_outage_budget as budget
     from agent.turn_interrupt_exit import interruptible_backoff_sleep
 
     if not ladder_eligible(agent, classified):
         return None
     total = auto_recovery_cycles(agent)
-    used = int(getattr(_retry, "auto_recovery_cycles_used", 0) or 0)
-    if used >= total:
+    # The chat's durable outage budget wins over the per-call counter: a restart neither resets its
+    # deadline nor refills its attempts. Without a store the ladder stays in memory, as before.
+    charged = budget.charge_for_agent(agent, total)
+    if charged is not None and not charged.allowed:
+        agent._emit_diagnostic_status(charged.refusal_notice())
+        return None
+    if charged is None and _retry.auto_recovery_cycles_used >= total:
         agent._emit_diagnostic_status(
             f"⏳ Automatic recovery gave up after {total} cycles — the provider is still unavailable."
         )
         return None
-    cycle = used + 1
+    if charged is not None:
+        cycle, total = charged.record.attempt, charged.record.total_attempts
+        wait_s = charged.capped_wait(ladder_wait_seconds(cycle, api_error))
+    else:
+        cycle = _retry.auto_recovery_cycles_used + 1
+        wait_s = ladder_wait_seconds(cycle, api_error)
     _retry.auto_recovery_cycles_used = cycle
-    wait_s = ladder_wait_seconds(cycle, api_error)
     notice = ladder_notice(agent, wait_s=wait_s, cycle=cycle, total=total)
     # Durable line on every surface (CLI print, TUI status.update, gateway bubble, api_server SSE)
     # plus the live wait line (spinner / thinking.delta / activity heartbeat).
@@ -106,7 +118,13 @@ def auto_recover_after_exhaustion(
         activity_label=f"auto-recovery wait ({cycle}/{total})",
     )
     if interrupted is not None:
+        if charged is not None and interrupted.get("user_stop") is True:
+            budget.close_on_stop(agent, charged)  # a shutdown's interrupt leaves it for the next boot
         return {"action": "return", "result": interrupted}
     if _retry.restart_with_redirected_messages:
         return {"action": "break"}
+    # A Stop or the deadline committed while this process slept wins over the pending retry.
+    if charged is not None and (refused := budget.recheck_for_agent(agent, charged)) is not None:
+        agent._emit_diagnostic_status(refused.refusal_notice())
+        return None
     return {"action": "continue"}

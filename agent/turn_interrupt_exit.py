@@ -46,9 +46,11 @@ def abort_turn_on_interrupt(
     # steer is handed back as the next user turn and a ticketed transfer stays buffered for its
     # owner to withdraw. This exit never reaches the finalizer, so the hand-back happens here.
     from agent.interrupt_control import settle_turn_end_steer
-    _leftover_steer = settle_turn_end_steer(agent).leftover
-    if _leftover_steer:
-        result["pending_steer"] = _leftover_steer
+    _settlement = settle_turn_end_steer(agent)
+    if _settlement.leftover:
+        result["pending_steer"] = _settlement.leftover
+    if _settlement.user_stop:
+        result["user_stop"] = True  # the person's Stop, readable after the flags were cleared
     return result
 
 
