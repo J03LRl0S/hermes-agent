@@ -472,12 +472,14 @@ class SessionAuthority:
         handle = self._handle(ref)  # a delete committed since ``authorize`` is not_found
         pending = tuple(self._pending_receipt(row) for row in pending_rows(self, ref))
         target = self.unless_deleted(ref, lambda: stored_transcript_target(self, ref, live))
+        from gateway.session_prompt_restore import restored_prompts
+        restored = restored_prompts(self, ref.session_id)  # an earlier owner's open questions
         if not history:
-            return handle, pending, (), target
+            return handle, pending, (), target, restored
         rows = self.unless_deleted(ref, lambda: tuple(local_history(self, ref, prepared, target=target)))
-        return handle, pending, rows, None
+        return handle, pending, rows, None, restored
 
-    def _join_viewer(self, actor, ref, live, replay_from, handle, pending, history, target):
+    def _join_viewer(self, actor, ref, live, replay_from, handle, pending, history, target, restored=()):
         """``attach``'s join, on the loop under the stream lock: in-memory state only."""
         subscription = next((key for key, member in live.subscribers.items()
                              if member == actor), None) or uuid.uuid4().hex
@@ -496,7 +498,7 @@ class SessionAuthority:
             live.event_stream.on_overflow = partial(self._retire_overflowed, ref.session_id)
             note_device_connection(self, ref.session_id, transport)  # a declared user computer becomes the chat's
         active_generation = handle.execution_generation if handle.execution_state == "running" else None
-        prompts = live.controls.snapshot(ref.session_id, active_generation)
+        prompts = (*live.controls.snapshot(ref.session_id, active_generation), *restored)
         epoch, sequence = live.event_stream.watermark()
         return SubscriptionSnapshot(subscription, handle, epoch, sequence, history, pending, prompts,
                                     transcript_target=target)
@@ -1472,24 +1474,12 @@ class SessionAuthority:
             return bool(delivered or observed)
 
     def register_approval(self, session_id, generation, route, data, *, timeout_s=None):
-        live = self.sessions[session_id]
-
-        def register():
-            live.controls.register(session_id, route, generation, data, timeout_s=timeout_s)
-            from gateway.session_prompt_hooks import control_opened
-            control_opened(self, session_id, live.controls, data['request_id'])
-
-        self.with_running_generation(session_id, generation, register)
+        from gateway.session_prompt_restore import open_approval
+        open_approval(self, session_id, generation, route, data, timeout_s=timeout_s)
 
     def register_clarify(self, session_id, generation, entry, *, timeout_s=None):
-        live = self.sessions[session_id]
-
-        def register():
-            live.controls.register_clarify(session_id, generation, entry, timeout_s=timeout_s)
-            from gateway.session_prompt_hooks import control_opened
-            control_opened(self, session_id, live.controls, entry.clarify_id)
-
-        self.with_running_generation(session_id, generation, register)
+        from gateway.session_prompt_restore import open_clarify
+        open_clarify(self, session_id, generation, entry, timeout_s=timeout_s)
 
     async def respond(self, actor, ref, generation, prompt_id, response, *, kind="approval"):
         capability = {"approval": "session:approve", "clarify": "session:respond"}.get(kind)
@@ -1502,6 +1492,9 @@ class SessionAuthority:
                 raise AuthorityRefusal("permission_denied", **SUBSCRIPTION_REQUIRED)
             if type(generation) is not int:
                 raise AuthorityRefusal("stale_generation")
+        from gateway.session_prompt_restore import gate_answer  # once, across restarts too
+        if (gated := await gate_answer(self, actor, ref, generation, prompt_id, response, kind)) is not None:
+            return gated
 
         def answer():
             if actor not in live.subscribers.values():
@@ -1961,6 +1954,8 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
         raise StoreUnavailable('the session store has no storage interface handle')
     store_key = persistence.scope.hermes_home_key
     epoch = await persistence.aio.runtime.begin_epoch(instance_id=instance_id)
+    from gateway.session_prompt_restore import reconcile_owner_prompts
+    await asyncio.to_thread(reconcile_owner_prompts, persistence, epoch)  # no earlier owner's consent survives
     # Hot-serve builds a profile while the loop serves the others: both writes stay off it.
     await persistence.aio.admissions.recover(epoch=epoch)
     # A lost automation turn has nobody to resolve it: it settles interrupted before any FIFO runs.
