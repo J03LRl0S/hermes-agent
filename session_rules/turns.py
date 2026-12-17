@@ -16,6 +16,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
+from session_rules.tool_result_order import order_tool_results_by_call
 
 logger = logging.getLogger(__name__)
 
@@ -1729,7 +1730,7 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
 
 _SEQUENCE_REPAIR_PASSES = (
     _merge_consecutive_assistants, _drop_stray_tool_results, _prune_unanswered_tool_calls,
-    _merge_consecutive_users,
+    order_tool_results_by_call, _merge_consecutive_users,
 )
 
 def _normalize_sentinel_encoded_content(messages: list[dict]) -> None:
@@ -1754,7 +1755,8 @@ def repair_message_sequence(agent, messages: list[dict]) -> int:
     responses or 400s); this is the pre-call belt for host-fed, resumed or replayed histories.
     Passes in order: decode any sentinel-encoded multimodal rows (so an image is not merged as text);
     merge consecutive assistant turns (BEFORE orphan detection so the merged tool_call-id union is
-    known); drop stray tool results; prune unanswered tool_calls; merge consecutive user turns. A user
+    known); drop stray tool results; prune unanswered tool_calls; put each tool run in call order
+    (``session_rules.tool_result_order``); merge consecutive user turns. A user
     turn directly after an assistant turn is valid and left alone.
     """
     if not messages:
