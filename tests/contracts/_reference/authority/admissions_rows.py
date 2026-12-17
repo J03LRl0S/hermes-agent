@@ -155,22 +155,25 @@ def session_rows(authority: Mapping[str, Any], session_id: Any) -> list[dict[str
     return [row for row in rows_by_seq(authority) if row["target_session_id"] == sid]
 
 
-def held_requests(authority: Mapping[str, Any], session_id: str) -> frozenset[str]:
+def held_requests(authority: Mapping[str, Any], session_id: Any) -> frozenset[str]:
     """The request ids of the session's queue hold."""
-    return frozenset(json.loads(authority["meta"].get(QUEUE_HOLD_PREFIX + session_id, "[]")))
+    sid = str(_bound_id(session_id))
+    return frozenset(json.loads(authority["meta"].get(QUEUE_HOLD_PREFIX + sid, "[]")))
 
 
-def add_held(authority: dict[str, Any], session_id: str, request_ids: Any) -> frozenset[str]:
+def add_held(authority: dict[str, Any], session_id: Any, request_ids: Any) -> frozenset[str]:
     """Add ``request_ids`` to the session's queue hold; the whole hold."""
-    held = held_requests(authority, session_id) | frozenset(request_ids)
+    sid = str(_bound_id(session_id))
+    held = held_requests(authority, sid) | frozenset(request_ids)
     if held:
-        authority["meta"][QUEUE_HOLD_PREFIX + session_id] = json.dumps(sorted(held))
+        authority["meta"][QUEUE_HOLD_PREFIX + sid] = json.dumps(sorted(held))
     return held
 
 
-def release_hold(authority: dict[str, Any], session_id: str) -> bool:
+def release_hold(authority: dict[str, Any], session_id: Any) -> bool:
     """Clear the session's queue hold; True when one was held."""
-    return authority["meta"].pop(QUEUE_HOLD_PREFIX + session_id, None) is not None
+    sid = str(_bound_id(session_id))
+    return authority["meta"].pop(QUEUE_HOLD_PREFIX + sid, None) is not None
 
 
 def bump_revision(authority: dict[str, Any], session_id: str) -> None:
